@@ -1,0 +1,25 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Rules, models and game loop
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+      - name: Train physics, signals, timetable and geometry
+        run: dotnet run -c Release --project tests/CoreTests
+      - name: Whole game loop without Unity
+        run: dotnet run -c Release --project tests/GameSmoke -- .

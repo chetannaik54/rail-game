@@ -1,0 +1,70 @@
+<!doctype html><canvas id=c width=1280 height=720></canvas>
+<script type="importmap">{"imports":{"three":"/three/three.module.js"}}</script>
+<script type=module>
+import * as T from 'three';
+T.ColorManagement.enabled = false;
+const R = new T.WebGLRenderer({ canvas: c, antialias: true, preserveDrawingBuffer: true });
+R.outputColorSpace = T.LinearSRGBColorSpace; R.setSize(1280, 720, false);
+R.shadowMap.enabled = false;
+// HLSL -> GLSL, close enough for this small shader
+let light = '';
+if (!light.includes('RailShade')) light = await (await fetch('/Shaders/RailLighting.cginc')).text();
+const conv = s => s.replace(/#(ifndef|endif|define RAIL).*/g, '').replace(/float([234])\b/g, 'vec$1').replace(/\blerp\b/g, 'mix').replace(/saturate\(/g, 'sat(').replace(/_WorldSpaceCameraPos/g, 'cameraPosition')
+  .replace(/^vec4 (_RG\w+);/gm, 'uniform vec4 $1;').replace(/(?<![\w.])(\d+)(?![\w.])/g, '$1.0');
+const pre = 'float sat(float v){return clamp(v,0.,1.);}\n' + conv(light);
+const vs = `attribute vec4 col; attribute vec2 uv2x; uniform float _Shade; varying vec4 vC; varying vec4 vU; varying vec3 vW; varying vec3 vN; varying vec4 vS; uniform mat4 shadowM;
+void main(){ vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; vN=mat3(modelMatrix)*normal; vC=col; vU=vec4(uv,uv2x.x,uv2x.y*_Shade); vS=shadowM*vec4(w.xyz+normalize(vN)*0.08,1.); gl_Position=projectionMatrix*viewMatrix*w; }`;
+const fs = `precision highp float; varying vec4 vC; varying vec4 vU; varying vec3 vW; varying vec3 vN; varying vec4 vS; uniform sampler2D _MainTex,_NoiseTex,shadowT; uniform float _Facade,_Detail,useShadow;
+${pre}
+
+float shad(){ vec3 q=vS.xyz/vS.w*.5+.5; if(useShadow<.5||any(lessThan(q,vec3(0.)))||any(greaterThan(q,vec3(1.)))) return 1.; float s=0.; for(int x=-1;x<2;x++)for(int y=-1;y<2;y++) s+=step(q.z-0.0006,texture2D(shadowT,q.xy+vec2(x,y)/3072.).r); return s/9.; }
+void main(){ vec3 n=normalize(vN); vec3 a=vC.rgb; float win=0.,gl=vU.x;
+ if(_Facade>.5){vec4 t=texture2D(_MainTex,vU.xy*.25);a*=t.rgb*1.176;win=t.a;gl=t.a*.5;}
+ else if(_Detail>.5){vec2 p=n.y>.6?vW.xz:vec2(vW.x+vW.z,vW.y*1.7);a*=.50+.62*(texture2D(_NoiseTex,p*.43).r*.6+texture2D(_NoiseTex,p*.13).r*.4)+.38*texture2D(_NoiseTex,p*.031).g;}
+ else if(gl>.95&&n.y>.95){vec2 a2=texture2D(_NoiseTex,vW.xz*.045).rg,b2=texture2D(_NoiseTex,vW.zx*.021).gr;n=normalize(n+vec3(a2.x+b2.x-1.,0.,a2.y+b2.y-1.)*.16);}
+ gl_FragColor=vec4(RailShade(a,vC.a,win,gl,vU.z,vU.w,n,vW,shad()),1.); }`;
+const skyF = `precision highp float; varying vec3 vD; uniform sampler2D _NoiseTex; uniform vec4 _RGZenith; ${pre}
+void main(){ vec3 d=normalize(vD); float up=sat(d.y); float s=sat(dot(d,_RGSunDir.xyz)); vec3 haze=mix(_RGFog.rgb,_RGFogSun.rgb,pow(s,6.)); vec3 co=mix(haze,_RGZenith.rgb,1.-exp(-up*3.6));
+ vec2 p=d.xz/(d.y+.16); float c=texture2D(_NoiseTex,p*.055).g*.62+texture2D(_NoiseTex,p*.17).g*.38; float cv=_RGZenith.a; float cl=smoothstep(.62-cv*.42,.86-cv*.30,c)*smoothstep(.02,.22,d.y);
+ vec3 cc=_RGSky.rgb*.75+_RGSun.rgb*(.38+.4*pow(s,4.))*(1.-.55*cv)+_RGFog.rgb*.15; co=mix(co,cc,cl*.85); float cr=1.-cl;
+ co+=_RGSun.rgb*(smoothstep(.9993,.9997,s)*3.+pow(s,350.)*.5)*cr*(1.-cv*.8); float st=step(.9965,fract(sin(dot(floor(d*190.),vec3(12.99,78.23,37.72)))*43758.55)); co+=st*smoothstep(.6,1.,_RGParams.x)*cr*up*.7; gl_FragColor=vec4(co,1.);} `;
+const bin = async n => new DataView(await (await fetch('/' + n)).arrayBuffer());
+const tex = async (n, s, mip) => { const d = new Uint8Array((await bin(n)).buffer); const t = new T.DataTexture(d, s, s); t.wrapS = t.wrapT = T.RepeatWrapping; t.magFilter = T.LinearFilter; t.minFilter = T.LinearMipmapLinearFilter; t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true; return t; };
+const facade = await tex('facade.rgba', 512), noise = await tex('noise.rgba', 256);
+const data = await (await fetch('/scenes.json')).json();
+const geo = {};
+async function G(n) { if (geo[n]) return geo[n]; const v = await bin(n + '.bin'); const nv = v.getInt32(0, true), ni = v.getInt32(4, true); let o = 8; const f = k => { const a = new Float32Array(v.buffer.slice(o, o + nv * k * 4)); o += nv * k * 4; return a; };
+  const g = new T.BufferGeometry(); g.setAttribute('position', new T.BufferAttribute(f(3), 3)); g.setAttribute('normal', new T.BufferAttribute(f(3), 3)); g.setAttribute('col', new T.BufferAttribute(f(4), 4)); g.setAttribute('uv', new T.BufferAttribute(f(2), 2)); g.setAttribute('uv2x', new T.BufferAttribute(f(2), 2)); g.setIndex(new T.BufferAttribute(new Uint32Array(v.buffer.slice(o)), 1)); return geo[n] = g; }
+const V = a => new T.Vector3(...a);
+const depthRT = new T.WebGLRenderTarget(3072, 3072); depthRT.depthTexture = new T.DepthTexture(3072, 3072, T.UnsignedIntType);
+const depthMat = new T.MeshBasicMaterial({ colorWrite: false, side: T.DoubleSide });
+const X = {}; // globals
+window.shot = async o => {
+  const sc = data.scenes[o.scene], air = data.air[o.air || 'Morning'];
+  const scene = new T.Scene(), W = new T.Group(); W.scale.x = -1; scene.add(W);          // Unity is left-handed: mirror X
+  const mx = a => new T.Vector4(-a[0], a[1], a[2], a[3] || 0);
+  const U = {}; for (const k in air) U[k] = { value: k === '_RGSunDir' ? mx(air[k]) : new T.Vector4(...air[k]) };
+  U._RGHeadPos = { value: new T.Vector4() }; U._RGHeadDir = { value: new T.Vector4(0, 0, 1, 0) }; U.shadowM = { value: new T.Matrix4() }; U.shadowT = { value: depthRT.depthTexture }; U.useShadow = { value: 1 };
+  const M = (fa, de, sh) => new T.ShaderMaterial({ vertexShader: vs, fragmentShader: fs, uniforms: { ...U, _MainTex: { value: facade }, _NoiseTex: { value: noise }, _Facade: { value: fa }, _Detail: { value: de }, _Shade: { value: sh } } });
+  const gm = M(0, 1, 1), sm = M(0, 0, 1), wm = M(1, 0, 1);
+  for (const ch of sc.chunks) for (const [k, m] of [['g', gm], ['s', sm], ['w', wm]]) { const e = new T.Mesh(await G(k + ch.i), m); e.position.copy(V(ch.o)); W.add(e); }
+  let locoM;
+  if (!o.noTrain) for (const v of sc.cars) { const e = new T.Mesh(await G(v.m), M(0, 0, v.sh)); const f = V(v.f), r = new T.Vector3().crossVectors(new T.Vector3(0, 1, 0), f).normalize(), u = new T.Vector3().crossVectors(f, r); const m4 = new T.Matrix4().makeBasis(r, u, f).setPosition(V(v.p)); e.matrixAutoUpdate = false; e.matrix.copy(m4); W.add(e); locoM ??= m4; }
+  const f = V(sc.f), r = V(sc.r), u = new T.Vector3(0, 1, 0), P = V(sc.p);
+  const at = a => P.clone().addScaledVector(r, a[0]).addScaledVector(u, a[1]).addScaledVector(f, a[2]);
+  const cam = new T.PerspectiveCamera(o.fov || 55, 1280 / 720, o.cab ? 0.05 : 0.2, 4000);
+  const flip = v => new T.Vector3(-v.x, v.y, v.z);
+  if (o.cab) { const e = V(sc.eye).applyMatrix4(locoM); cam.position.copy(flip(e)); cam.lookAt(flip(e.clone().addScaledVector(f, 10).addScaledVector(u, o.pitch ?? -0.6)));
+    const cm = new T.Mesh(await G('cab'), M(0, 0, sc.cars[0].sh)); cm.matrixAutoUpdate = false; cm.material.uniforms.useShadow = { value: 0 }; cm.matrix.copy(locoM.clone().setPosition(e)); W.add(cm); }
+  else { cam.position.copy(flip(at(o.eye))); cam.lookAt(flip(at(o.look))); }
+  const hp = at([0, 3.6, 0.2]), night = air._RGParams[0];
+  U._RGHeadPos.value.set(-hp.x, hp.y, hp.z, 0.5 + 2.1 * Math.max(night > 0.2 ? 1 : 0, o.head || 0)); const hd = f.clone().add(new T.Vector3(0, -0.035, 0)).normalize(); U._RGHeadDir.value.set(-hd.x, hd.y, hd.z, 0);
+  const sky = new T.Mesh(new T.SphereGeometry(3000, 32, 24), new T.ShaderMaterial({ side: T.BackSide, depthWrite: false, uniforms: { ...U, _NoiseTex: { value: noise } }, vertexShader: 'varying vec3 vD;void main(){vD=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}', fragmentShader: skyF })); sky.position.copy(cam.position); sky.renderOrder = -1;
+  const sd = new T.Vector3(U._RGSunDir.value.x, U._RGSunDir.value.y, U._RGSunDir.value.z), S = o.shadow || 110; const look = new T.Vector3(); cam.getWorldDirection(look);
+  const lc = new T.OrthographicCamera(-S, S, S, -S, 1, 700), ce = cam.position.clone().addScaledVector(look, S * 0.75); lc.position.copy(ce).addScaledVector(sd, 350); lc.lookAt(ce); lc.updateMatrixWorld(); lc.updateProjectionMatrix();
+  U.useShadow.value = 0; scene.overrideMaterial = depthMat; R.setRenderTarget(depthRT); R.clear(); R.render(scene, lc); R.setRenderTarget(null); scene.overrideMaterial = null; U.useShadow.value = 1;
+  U.shadowM.value.multiplyMatrices(lc.projectionMatrix, lc.matrixWorldInverse);
+  scene.add(sky); R.render(scene, cam); return c.toDataURL('image/jpeg', 0.9);
+};
+window.ready = 1;
+</script>

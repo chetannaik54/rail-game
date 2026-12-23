@@ -1,0 +1,29 @@
+# Unity
+/[Ll]ibrary/
+/[Tt]emp/
+/[Oo]bj/
+/[Bb]uild/
+/[Bb]uilds/
+/[Ll]ogs/
+/[Uu]ser[Ss]ettings/
+/[Mm]emoryCaptures/
+*.csproj.user
+/*.csproj
+/*.sln
+/*.slnx
+.vs/
+.idea/
+.vscode/
+
+# Tests and tools
+bin/
+obj/
+node_modules/
+
+# Never commit signing keys or licences (the test keystore is public by design)
+*.keystore
+*.jks
+!ci/test.keystore
+*.ulf
+*.apk
+*.aab

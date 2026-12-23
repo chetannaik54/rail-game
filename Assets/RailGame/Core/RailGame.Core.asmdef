@@ -1,0 +1,10 @@
+{
+    "name": "RailGame.Core",
+    "rootNamespace": "RailGame.Core",
+    "references": [],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "autoReferenced": true,
+    "noEngineReferences": true
+}

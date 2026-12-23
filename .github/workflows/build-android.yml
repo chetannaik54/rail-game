@@ -1,0 +1,113 @@
+name: Build Android
+
+# Run it from the Actions tab: choose "Build Android", then "Run workflow".
+on:
+  workflow_dispatch:
+    inputs:
+      format:
+        description: "APK installs on your tablet. AAB is for uploading to the Play Store."
+        type: choice
+        options: [apk, aab]
+        default: apk
+
+permissions:
+  contents: write      # publishes the finished file under Releases
+
+concurrency:
+  group: build-android
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  build:
+    name: Build with Unity
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Check the Unity licence secrets
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        run: |
+          missing=""
+          for name in UNITY_LICENSE UNITY_EMAIL UNITY_PASSWORD; do
+            [ -n "${!name}" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Unity licence not set up::Missing secrets:$missing. Add them under Settings > Secrets and variables > Actions. The README explains how."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - name: Free disk space for the Unity image
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force > /dev/null
+          df -h /
+
+      - name: Find the Unity image
+        id: image
+        run: |
+          version=$(sed -n 's/^m_EditorVersion: //p' ProjectSettings/ProjectVersion.txt | tr -d '\r')
+          # GameCI publishes each editor under an image generation number; newer editors only have the newer ones.
+          for generation in 3 4 5; do
+            image="unityci/editor:ubuntu-$version-android-$generation"
+            if docker manifest inspect "$image" > /dev/null 2>&1; then
+              echo "Using $image"
+              echo "name=$image" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::error title=No Unity image::GameCI has no Android image for Unity $version. Pick a version listed at https://game.ci/docs/docker/versions and set it in ProjectSettings/ProjectVersion.txt."
+          exit 1
+
+      - name: Restore Unity's import cache
+        uses: actions/cache@v4
+        with:
+          path: Library
+          key: Library-Android-${{ hashFiles('ProjectSettings/ProjectVersion.txt', 'Packages/manifest.json') }}-${{ hashFiles('Assets/**') }}
+          restore-keys: |
+            Library-Android-${{ hashFiles('ProjectSettings/ProjectVersion.txt', 'Packages/manifest.json') }}-
+
+      - name: Build
+        uses: game-ci/unity-builder@v5
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: Android
+          customImage: ${{ steps.image.outputs.name }}
+          buildName: GhatExpress
+          buildMethod: RailGame.EditorTools.BuildScript.BuildAndroid
+          androidExportType: ${{ inputs.format == 'aab' && 'androidAppBundle' || 'androidPackage' }}
+          versioning: Custom
+          version: 0.1.${{ github.run_number }}
+          androidVersionCode: ${{ github.run_number }}
+          # Optional: add these secrets when you are ready for the Play Store.
+          androidKeystoreName: release.keystore
+          androidKeystoreBase64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          androidKeystorePass: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          androidKeyaliasName: ${{ secrets.ANDROID_KEYALIAS_NAME }}
+          androidKeyaliasPass: ${{ secrets.ANDROID_KEYALIAS_PASS }}
+
+      - name: Publish under Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORMAT: ${{ inputs.format }}
+          NUMBER: ${{ github.run_number }}
+        run: |
+          file="build/Android/GhatExpress.$FORMAT"
+          ls -lh build/Android
+          test -s "$file"
+          cp "$file" "GhatExpress-0.1.$NUMBER.$FORMAT"
+          gh release create "build-$NUMBER" "GhatExpress-0.1.$NUMBER.$FORMAT" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
+            --title "Test build $NUMBER" \
+            --notes "Open this page on your Android tablet, tap the .$FORMAT file, then install it. Android will ask you to allow installs from your browser the first time."
+          echo "### Ready: [Test build $NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/build-$NUMBER)" >> "$GITHUB_STEP_SUMMARY"
